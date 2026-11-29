@@ -119,6 +119,7 @@ def prepare(work, approval_digest, signer_factory, *, at):
     # Keep the verified predecessor outside the upload directory for the post-deploy check.
     (work / PREVIOUS_RECORD).write_bytes(current_record or b"")
     # This is the sole directory the Pages upload step may use.
+    pub.check_site_size(staged)
     staged.rename(work / "site")
     return min(state.upstream_expires for state in states.values())
 

@@ -30,7 +30,9 @@ SHA = re.compile(r"[0-9a-f]{64}")
 SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
 CHANNEL = "preview"
 ROLE = re.compile(r"(?:[1-9][0-9]*\.(?:root|snapshot|targets)|timestamp)\.json")
-LIMIT = 950_000_000  # Keep the published snapshot below the Pages 1 GB limit.
+FILE_LIMIT = 950_000_000
+PAGES_LIMIT = 1_000_000_000  # Published site files, including generated metadata.
+STAGING_ZIP_LIMIT = 1_000_000_000  # Local transfer budget for the complete ZIP.
 JSON_LIMIT = 256 * 1024
 CHUNK = 1024 * 1024
 
@@ -94,14 +96,14 @@ def pin(stream, limit, output=None):
     return {"bytes": size, "sha256": digest.hexdigest()}
 
 
-def file_pin(path, limit=LIMIT):
+def file_pin(path, limit=FILE_LIMIT):
     with path.open("rb") as stream:
         return pin(stream, limit)
 
 
 def valid_pin(row):
     return (isinstance(row, dict) and set(row) == {"bytes", "sha256"} and
-            type(row["bytes"]) is int and 0 < row["bytes"] <= LIMIT and is_sha(row["sha256"]))
+            type(row["bytes"]) is int and 0 < row["bytes"] <= FILE_LIMIT and is_sha(row["sha256"]))
 
 
 def site_files(value):
@@ -124,7 +126,7 @@ def site_files(value):
             (folder == "targets" and name.startswith(row["sha256"] + ".") and name.endswith(".zip")),
             f"unexpected or unpinned Pages file: {path}",
         )
-    require(sum(row["bytes"] for row in value.values()) <= LIMIT - JSON_LIMIT, "Pages size limit")
+    require(sum(row["bytes"] for row in value.values()) <= PAGES_LIMIT, "Pages files exceed site limit")
 
 
 @dataclass(frozen=True)
@@ -207,14 +209,19 @@ def read_plan(raw, tag, digest):
         require(zips.get(asset_name) in found, f"invalid {platform} release ZIP")
         expected_zips[asset_name] = zips[asset_name]
     require(data["release_zips"] == expected_zips, "unexpected Release attachments")
-    require(len(Plan(tag, digest, data).marker) <= JSON_LIMIT, "publication marker is too large")
+    plan = Plan(tag, digest, data, raw)
+    marker_size = len(plan.marker)
+    require(marker_size <= JSON_LIMIT, "publication marker is too large")
+    original_timestamps = sum(pages[timestamp_path(p)]["bytes"] for p in PLATFORMS)
+    site_size = sum(row["bytes"] for row in pages.values()) + len(raw) + marker_size + original_timestamps
+    require(site_size <= PAGES_LIMIT, "final Pages site exceeds size limit")
     for name in ("notes", "checksums"):
         require(valid_pin(data[name]) and data[name]["bytes"] <= JSON_LIMIT, f"invalid {name}")
-    return Plan(tag, digest, data, raw)
+    return plan
 
 
 def unpack(plan, archive, work):
-    require(archive.stat().st_size <= LIMIT, "staged archive exceeds size limit")
+    require(archive.stat().st_size <= STAGING_ZIP_LIMIT, "staged archive exceeds size limit")
     payload = work / "payload"
     payload.mkdir()
     expected = plan.archive_pins
@@ -664,6 +671,11 @@ def seed_timestamp_baseline(plan, verified_timestamps):
     return False
 
 
+def check_site_size(site):
+    total = sum(path.stat().st_size for path in site.rglob("*") if path.is_file())
+    require(total <= PAGES_LIMIT, f"final Pages site exceeds size limit: {total} bytes")
+
+
 def render_pages(plan, payload, work):
     site = work / "site"
     site.mkdir()
@@ -676,6 +688,7 @@ def render_pages(plan, payload, work):
     (site / APPROVAL).write_bytes(plan.raw)
     for platform in PLATFORMS:
         shutil.copyfile(site / timestamp_path(platform), site / original_timestamp_path(platform))
+    check_site_size(site)
 
 
 class GitHub:
@@ -875,7 +888,7 @@ def main():
     print(f"Approved publication: {plan.tag}, {plan.digest}, source {plan.data['source_commit']}")
     timestamps = verify_live(plan) if args.step == "release" else None
     archive_path = args.work / ARCHIVE
-    github.download(staging[ARCHIVE], archive_path, LIMIT)
+    github.download(staging[ARCHIVE], archive_path, STAGING_ZIP_LIMIT)
     payload = unpack(plan, archive_path, args.work)
     if args.step == "prepare":
         live = read_marker()

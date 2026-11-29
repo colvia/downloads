@@ -1,7 +1,10 @@
 import copy
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import publish
@@ -80,3 +83,52 @@ class PlatformRelease(unittest.TestCase):
                 live[path] = {"bytes": 2, "sha256": "e" * 64}
                 with self.assertRaises(publish.Stop):
                     publish.verify_retained_platforms(plan, live)
+
+    def test_complete_site_budget_includes_generated_files(self):
+        plan = parse(manifest())
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            payload = root / "payload"
+            for name in plan.data["pages"]:
+                path = payload / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"x")
+            publish.render_pages(plan, payload, root)
+            site = root / "site"
+            total = sum(p.stat().st_size for p in site.rglob("*") if p.is_file())
+            expected = len(plan.data["pages"]) + len(plan.raw) + len(plan.marker) + len(publish.PLATFORMS)
+            self.assertEqual(total, expected)
+            with patch.object(publish, "PAGES_LIMIT", total):
+                parse(plan.data)
+                publish.check_site_size(site)
+                (site / publish.FRESHNESS).write_bytes(b"x")
+                with self.assertRaisesRegex(publish.Stop, "final Pages site"):
+                    publish.check_site_size(site)
+            with patch.object(publish, "PAGES_LIMIT", total - 1):
+                with self.assertRaisesRegex(publish.Stop, "final Pages site"):
+                    parse(plan.data)
+
+    def test_staging_budget_uses_complete_zip_length(self):
+        data = manifest()
+        content = b"x"
+        pin = {"bytes": 1, "sha256": publish.sha(content)}
+        data["pages"] = {k.replace("a" * 64, pin["sha256"]): pin for k in data["pages"]}
+        for cfg in data["platforms"].values():
+            cfg["bootstrap"] = cfg["bootstrap"].replace("a" * 64, pin["sha256"])
+        data["release_zips"] = {k: v.replace("a" * 64, pin["sha256"]) for k, v in data["release_zips"].items()}
+        sums = "".join(f"{pin['sha256']}  {name}\n" for name in sorted(data["release_zips"])).encode()
+        data.update(notes=pin, checksums={"bytes": len(sums), "sha256": publish.sha(sums)})
+        plan = parse(data)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = root / "input.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                for name in plan.archive_pins:
+                    z.writestr(name, sums if name == "SHA256SUMS.txt" else content)
+            size = archive.stat().st_size
+            with patch.object(publish, "STAGING_ZIP_LIMIT", size - 1):
+                with self.assertRaisesRegex(publish.Stop, "staged archive exceeds size limit"):
+                    publish.unpack(plan, archive, root)
+                self.assertFalse((root / "payload").exists())
+            with patch.object(publish, "STAGING_ZIP_LIMIT", size):
+                self.assertTrue(publish.unpack(plan, archive, root).is_dir())
