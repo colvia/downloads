@@ -132,3 +132,75 @@ class PlatformRelease(unittest.TestCase):
                 self.assertFalse((root / "payload").exists())
             with patch.object(publish, "STAGING_ZIP_LIMIT", size):
                 self.assertTrue(publish.unpack(plan, archive, root).is_dir())
+
+
+class RetireV063HistoricalTargets(unittest.TestCase):
+    def setUp(self):
+        predecessor_tag, predecessor_digest, tag, source = publish.V063_RETIREMENT
+        self.successor = manifest()
+        self.successor.update(tag=tag, source_commit=source, previous_manifest_sha256=predecessor_digest)
+        self.successor["release_zips"] = {
+            name.replace("v0.6.1", tag): path
+            for name, path in self.successor["release_zips"].items()
+        }
+        self.marker = dict(tag=predecessor_tag, manifest_sha256=predecessor_digest,
+                           root_sha256=self.successor["root_sha256"],
+                           pages=copy.deepcopy(self.successor["pages"]))
+        self.marker["pages"].update(copy.deepcopy(publish.V063_RETIRED_TARGETS))
+        self.current_target = "preview/windows-x64/targets/" + "b" * 64 + ".colvia-windows-x64.zip"
+        self.marker["pages"][self.current_target] = self.successor["pages"][self.current_target] = {
+            "bytes": 2, "sha256": "b" * 64,
+        }
+        self.initial_preview_target = "preview/macos-arm64/targets/" + "c" * 64 + ".colvia-macos-arm64.zip"
+        self.marker["pages"][self.initial_preview_target] = self.successor["pages"][self.initial_preview_target] = {
+            "bytes": 3, "sha256": "c" * 64,
+        }
+
+    def decide(self, verify):
+        plan = parse(self.successor)
+        return publish.decide_pages(plan, publish.encode(self.marker), lambda: False, verify)
+
+    def test_exact_transition_preserves_progress_check_and_can_resume(self):
+        self.assertEqual(len(publish.V063_RETIRED_TARGETS), 18)
+        checked = []
+        self.assertTrue(self.decide(checked.append))
+        self.assertEqual(checked, [self.marker["pages"]])
+        plan = parse(self.successor)
+        self.assertFalse(publish.decide_pages(plan, plan.marker, lambda: False, self.fail))
+
+    def test_partial_retirement_and_altered_pin_are_rejected(self):
+        path, pin = next(iter(publish.V063_RETIRED_TARGETS.items()))
+        with self.subTest("partial"):
+            self.successor["pages"][path] = pin
+            with self.assertRaisesRegex(publish.Stop, "previous Pages file lost or replaced"):
+                self.decide(self.fail)
+            del self.successor["pages"][path]
+        with self.subTest("altered predecessor pin"):
+            self.marker["pages"][path]["bytes"] += 1
+            with self.assertRaisesRegex(publish.Stop, "previous Pages file lost or replaced"):
+                self.decide(self.fail)
+
+    def test_other_transition_and_extra_loss_are_rejected(self):
+        cases = (("different source", self.successor, "source_commit", "e" * 40),
+                 ("different predecessor tag", self.marker, "tag", "v0.6.1"),
+                 ("different predecessor digest", self.marker, "manifest_sha256", "e" * 64))
+        for label, data, field, other in cases:
+            with self.subTest(label):
+                original = data[field]
+                data[field] = other
+                with self.assertRaises(publish.Stop):
+                    self.decide(self.fail)
+                data[field] = original
+        for path in (self.current_target, self.initial_preview_target):
+            with self.subTest(missing=path):
+                pin = self.successor["pages"].pop(path)
+                with self.assertRaisesRegex(publish.Stop, "previous Pages file lost or replaced"):
+                    self.decide(self.fail)
+                self.successor["pages"][path] = pin
+
+    def test_replaced_versioned_metadata_is_rejected(self):
+        path = "preview/windows-arm64/metadata/1.targets.json"
+        self.marker["pages"][path] = {"bytes": 1, "sha256": "a" * 64}
+        self.successor["pages"][path] = {"bytes": 2, "sha256": "b" * 64}
+        with self.assertRaisesRegex(publish.Stop, "previous Pages file lost or replaced"):
+            self.decide(self.fail)

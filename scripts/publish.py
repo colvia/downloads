@@ -36,6 +36,43 @@ STAGING_ZIP_LIMIT = 1_000_000_000  # Local transfer budget for the complete ZIP.
 JSON_LIMIT = 256 * 1024
 CHUNK = 1024 * 1024
 
+# One approved transition. Each retired ZIP remains available on its GitHub Release.
+V063_RETIREMENT = (
+    "v0.6.2",
+    "5c8067a3dd3642d57109be1cfa3e09d01bf2454ec8cca20f15013ed7963631c4",
+    "v0.6.3",
+    "a5dadf0f13d89c570d0b149cd703098c0350b69e",
+)
+V063_RETIRED_TARGETS = {
+    f"preview/{platform}/targets/{digest}.colvia-{platform}.zip": {"bytes": size, "sha256": digest}
+    for platform, digest, size in (
+        # v0.1.0
+        ("macos-arm64", "ac488e5818664d84c2c909307f7e1a0cb5cab059786610435efa7c58b5c82379", 52_145_773),
+        ("windows-arm64", "fb178ecc928339a18002a7bb9ebd1103f1012274840e3529ec04360e8ee9009a", 19_321_613),
+        ("windows-x64", "58250bef8fc3ff8747dd28a9a347bbca093355daf38f31b4f56b10c77553f8d5", 20_894_942),
+        # v0.1.1
+        ("macos-arm64", "3fd9646a53892a796fdd0a100e4f2bb4437d7bd6487b837f3cd3a0d4409a3b7d", 52_206_289),
+        ("windows-arm64", "d8093509500e611d70e80a1c4f240d63257c501e29ba2f6145b974106e0684a9", 19_382_136),
+        ("windows-x64", "e6cc7bb845e02ca4f48f9a09381f95283d8c7f5e1af6b83e9524d2adafaa6e47", 20_955_468),
+        # v0.2.0
+        ("macos-arm64", "c65f7b88b854b705a929a2aa46fe1751b7821baf31c15e32992ac55d9c32e6bd", 52_226_510),
+        ("windows-arm64", "dabf3a37fabdc9c37a1db38b2199681bfcf03edc14e640560dd3b817c8d84198", 19_402_371),
+        ("windows-x64", "0500bb5652729b1ebf0d85d6f672d4c56ea63532fd30c325f7327a56ff9f0340", 20_975_689),
+        # v0.3.0
+        ("macos-arm64", "7f51d22cd51eece1fb823016fe31313f6a7f84f9a31795266a33dede7cc92798", 52_248_103),
+        ("windows-arm64", "e07b96c2defa6057baf79f2df6a8e6edea9dd94dda3309031201c1d5245555dd", 19_423_984),
+        ("windows-x64", "1a4f75cf58b68c6e88b7d02ee3fe7b28009bfc7414edd97a0d195d9bd5bd4d50", 20_997_306),
+        # v0.4.0
+        ("macos-arm64", "07e38e4b8f60a4fa7558cc342f21abebb41002241e253df6671a83aaaa82d341", 50_919_874),
+        ("windows-arm64", "b72615f6ba21663be6489d0dc36486fd169aca0a628c8d6dc59606fbf14f1e90", 19_480_216),
+        ("windows-x64", "fedc01ff13921c8fcf01dd6f6321dade134997d2f8581aef62674f9adc738fcc", 21_115_852),
+        # v0.5.0
+        ("macos-arm64", "2e4bc771546d6ca1def1712724b0d212039e36d4add1c748b8a39d0dbdc2c3c3", 50_942_348),
+        ("windows-arm64", "340a67adae616949e407833d6b94b0cf2c74f3eaad4eee9ae5c262cfa838a64e", 19_502_680),
+        ("windows-x64", "ed39d24f16164c8fa4e1117a07f23621db02d75a46e78ab989681d2c6bf4ce0b", 21_138_333),
+    )
+}
+
 
 class Stop(Exception):
     pass
@@ -434,8 +471,20 @@ def decide_pages(plan, live, is_empty, verify_progress):
             "live Pages does not match the approved predecessor")
     require(marker["root_sha256"] == plan.data["root_sha256"], "bootstrap root changed; use a reviewed root transition")
     site_files(marker["pages"])
-    for path, old in marker["pages"].items():
-        new = plan.data["pages"].get(path)
+    successor_pages = plan.data["pages"]
+    predecessor_pages = marker["pages"]
+    transition = (marker["tag"], previous, plan.tag, plan.data["source_commit"])
+    retired = (
+        V063_RETIRED_TARGETS
+        if transition == V063_RETIREMENT
+        and all(predecessor_pages.get(path) == expected and path not in successor_pages
+                for path, expected in V063_RETIRED_TARGETS.items())
+        else {}
+    )
+    for path, old in predecessor_pages.items():
+        if path in retired:
+            continue
+        new = successor_pages.get(path)
         mutable = path == "index.html" or path.endswith(("/install.sh", "/install.ps1", "/metadata/timestamp.json"))
         require(new is not None and (mutable or new == old), f"previous Pages file lost or replaced: {path}")
     verify_progress(marker["pages"])
@@ -903,7 +952,11 @@ def main():
             github.require_release_review()
         def verify_predecessor(old):
             previous = plan.data["previous_manifest_sha256"]
-            record, _, effective = live_freshness(live, previous, upstream_fresh=False)
+            retiring_legacy_targets = any(
+                path in old and path not in plan.data["pages"] for path in V063_RETIRED_TARGETS
+            )
+            record, _, effective = live_freshness(
+                live, previous, upstream_fresh=False, require_approval=retiring_legacy_targets)
             verify_retained_platforms(plan, effective or old)
             verify_timestamp_progress(effective or old, payload)
             require(read_marker() == live and public_document(FRESHNESS, missing=True) == record,

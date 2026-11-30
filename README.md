@@ -82,6 +82,18 @@ Stop and inspect if the live predecessor is different, signatures have expired, 
 
 The official URL and live GitHub run are verified at release time. Local checks cannot establish GitHub runner dependencies, remote permissions, production installation or update behavior.
 
+## Keep the Pages site within its size limit
+
+1. Before staging each release, check the size of the complete Pages site, including generated metadata, and the size of the complete staging ZIP. Each has a separate 1,000,000,000-byte limit. Record the size of `publish-input.zip` from `pack` and the sum of all file sizes under the `site/` directory produced by `local`. [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+2. When the site approaches the limit, select older target ZIPs already available on [GitHub Releases](https://github.com/colvia/downloads/releases). Download each replacement anonymously from its release and match its byte length and SHA-256 to the existing Pages manifest. Keep any target with no verified replacement. Record the version, platform, Pages path, Release URL, length and digest for each proposed removal.
+3. Preserve each platform's current and new target ZIPs, any other ZIPs required for recovery, the installation paths and bootstraps, and all versioned signed metadata. Get approval for the exact removals. Bind the publisher exception to the current approved predecessor and the intended successor, with the removed paths, sizes and hashes fixed. Ordinary publications carry forward prior immutable files.
+4. Rebuild and validate the staging files. Confirm that only the approved historical paths are absent, timestamps advance, and the signed targets and release checksums still match the tested ZIPs. Use the new manifest digest for publication approval.
+5. After publishing, run the usual HTTPS readback for the current release. Confirm that each retired Pages link returns 404 and each replacement remains downloadable from GitHub Releases. If verification fails, preserve the manifest and evidence and reconcile the live state before retrying.
+
+### 0.6.3 retention decision
+
+The 0.6.2 → 0.6.3 transition retires 18 Pages target ZIPs from v0.1.0, v0.1.1, v0.2.0, v0.3.0, v0.4.0 and v0.5.0. Each old release remains available on GitHub Releases. Keep the three v0.1.0-preview.1 targets while they have no verified public Release replacement. Keep all v0.6.0 and later targets. This leaves about 500 MB in the Pages site.
+
 ## Refresh the signed timestamps
 
 Enable **Refresh Colvia Preview timestamps** after verifying the approved manifest and the three original timestamps on Pages. The schedule runs on Tuesdays at 02:23 UTC. Use the timestamp job on `main` for a first manual check after setting the repository variable described below. Use the `preview-timestamp` environment restricted to `main` with the timestamp role's Ed25519 private key as `COLVIA_TIMESTAMP_KEY_B64` (standard base64 of the 32-byte private seed). Keep the other signing roles offline. The scheduled and manual triggers use the same job and share a deployment queue with the release workflow.
