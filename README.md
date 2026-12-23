@@ -8,6 +8,12 @@
 
 To update, run the same installation command again in the account where you installed Colvia. 업데이트할 때는 Colvia를 설치한 계정에서 같은 설치 명령을 다시 실행하세요.
 
+## Direct bundles and Windows package assets
+
+Use the platform's selected, hash-prefixed signed target as the `bootstrap` path when the installer downloads that target directly. Keep prior immutable bootstrap and target files in the Pages snapshot. The privacy notice is served at `privacy/index.html` and is verified with the other approved Pages files.
+
+For a full release with Windows setup executables, place exactly the two approved architecture-specific `colvia-<version>-windows-<architecture>-setup.exe` files under `release-assets/` in the local input tree. Packaging selects manifest schema 3, records their lengths and SHA-256 digests, and includes their checksums alongside the three ZIPs. These executables are Release attachments only, never Pages files. They are checked in the final draft and after public download. Earlier schema 1 and 2 inputs remain readable.
+
 ## Publishing a Preview
 
 Run these files in `colvia/downloads`. The workflow consumes an already signed, approved snapshot. It publishes the Pages snapshot, checks the files at their public HTTPS URLs, then publishes a GitHub prerelease with the exact same three platform ZIPs and their SHA-256 checksums.
