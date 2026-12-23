@@ -134,6 +134,119 @@ class PlatformRelease(unittest.TestCase):
                 self.assertTrue(publish.unpack(plan, archive, root).is_dir())
 
 
+class DirectBundlesAndSetupAttachments(unittest.TestCase):
+    def modern(self):
+        data = manifest()
+        data["schema"] = 3
+        pin = {"bytes": 1, "sha256": "e" * 64}
+        data["pages"]["privacy/index.html"] = pin
+        for platform, cfg in data["platforms"].items():
+            cfg["bootstrap"] = data["release_zips"][f"colvia-{data['tag']}-{platform}.zip"]
+        data["release_exes"] = {f"colvia-{data['tag'][1:]}-windows-{arch}-setup.exe": pin
+                                for arch in ("x64", "arm64")}
+        return data
+
+    def test_direct_targets_and_setup_attachment_map(self):
+        data = self.modern()
+        plan = parse(data)
+        self.assertEqual(len(plan.release_pins), 6)
+        for name, pin in data["release_exes"].items():
+            self.assertEqual(plan.release_path(name), "release-assets/" + name)
+            self.assertEqual(plan.archive_pins[plan.release_path(name)], pin)
+            self.assertNotIn(plan.release_path(name), plan.data["pages"])
+
+    def test_reject_unapproved_bundle_and_setup_assets(self):
+        for case in ("other-target", "missing-exe", "wrong-exe", "wrong-pin", "missing-privacy",
+                     "extra-pages", "legacy-exes", "schema3-no-exes"):
+            with self.subTest(case=case):
+                data = self.modern()
+                if case == "other-target":
+                    cfg = data["platforms"]["windows-x64"]
+                    extra = "preview/windows-x64/targets/" + "f" * 64 + "." + cfg["target"]
+                    data["pages"][extra] = {"bytes": 1, "sha256": "f" * 64}
+                    cfg["bootstrap"] = extra
+                elif case == "missing-exe":
+                    data["release_exes"].pop(next(iter(data["release_exes"])))
+                elif case == "wrong-exe":
+                    data["release_exes"]["unexpected.exe"] = data["release_exes"].pop(next(iter(data["release_exes"])))
+                elif case == "wrong-pin":
+                    data["release_exes"][next(iter(data["release_exes"]))] = {"bytes": 1, "sha256": "x"}
+                elif case == "missing-privacy":
+                    data["pages"].pop("privacy/index.html")
+                elif case == "extra-pages":
+                    data["pages"]["privacy/unknown.html"] = {"bytes": 1, "sha256": "a" * 64}
+                elif case == "legacy-exes":
+                    data["schema"] = 1
+                else:
+                    data.pop("release_exes")
+                with self.assertRaises(publish.Stop):
+                    parse(data)
+
+    def test_pack_and_unpack_exes_are_bound_but_not_deployed(self):
+        data = self.modern()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "source"
+            source.mkdir()
+            payload = b"x"
+            digest = publish.sha(payload)
+            original = "a" * 64
+            data["pages"] = {name.replace(original, digest): pin for name, pin in data["pages"].items()}
+            for cfg in data["platforms"].values():
+                cfg["bootstrap"] = cfg["bootstrap"].replace(original, digest)
+            data["release_zips"] = {name: path.replace(original, digest)
+                                    for name, path in data["release_zips"].items()}
+            for name in data["pages"]:
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+            for name in data["release_exes"]:
+                path = source / "release-assets" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"exe")
+            (source / "RELEASE-NOTES.md").write_text("Public release notes")
+            spec = {k: data[k] for k in ("tag", "source_commit", "previous_manifest_sha256",
+                                        "root_sha256", "platforms", "release_zips")}
+            (root / "spec.json").write_bytes(publish.encode(spec))
+            output = root / "output"
+            work = root / "work"
+            with patch.object(publish, "verify_trust"):
+                publish.make_input(root / "spec.json", source, output, work)
+            raw = (output / publish.MANIFEST).read_bytes()
+            plan = publish.read_plan(raw, data["tag"], publish.sha(raw))
+            self.assertEqual(plan.data["schema"], 3)
+            self.assertEqual(set(plan.release_pins) - {"SHA256SUMS.txt"},
+                             set(data["release_zips"]) | set(data["release_exes"]))
+            expected_sums = "".join(f"{v['sha256']}  {k}\n" for k, v in sorted(plan.release_pins.items())
+                                    if k != "SHA256SUMS.txt").encode()
+            self.assertEqual((work / "payload/SHA256SUMS.txt").read_bytes(), expected_sums)
+            publish.render_pages(plan, work / "payload", work)
+            self.assertTrue((work / "site/privacy/index.html").is_file())
+            self.assertFalse((work / "site/release-assets").exists())
+            live = publish.approved_live_plan(plan.marker, raw, plan.digest)
+            effective = publish.freshness_pins(live, None)
+            self.assertEqual(effective, plan.data["pages"])
+            tampered = root / "tampered.zip"
+            name = plan.release_path(next(iter(data["release_exes"])))
+            with zipfile.ZipFile(output / publish.ARCHIVE) as src, zipfile.ZipFile(tampered, "w") as dst:
+                for member in src.infolist():
+                    dst.writestr(member.filename, b"BAD" if member.filename == name else src.read(member))
+            tamper_work = root / "tamper-work"
+            tamper_work.mkdir()
+            with self.assertRaisesRegex(publish.Stop, "archive hash differs"):
+                publish.unpack(plan, tampered, tamper_work)
+
+    def test_privacy_update_and_immutable_old_target(self):
+        data = self.modern()
+        old = dict(tag="v0.6.0", manifest_sha256=data["previous_manifest_sha256"],
+                   root_sha256=data["root_sha256"], pages=copy.deepcopy(data["pages"]))
+        old["pages"]["privacy/index.html"] = {"bytes": 1, "sha256": "f" * 64}
+        self.assertTrue(publish.decide_pages(parse(data), publish.encode(old), lambda: False, lambda _: None))
+        old["pages"][data["platforms"]["windows-x64"]["bootstrap"]] = {"bytes": 2, "sha256": "a" * 64}
+        with self.assertRaises(publish.Stop):
+            publish.decide_pages(parse(data), publish.encode(old), lambda: False, lambda _: None)
+
+
 class RetireV063HistoricalTargets(unittest.TestCase):
     def setUp(self):
         predecessor_tag, predecessor_digest, tag, source = publish.V063_RETIREMENT

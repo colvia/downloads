@@ -148,7 +148,8 @@ def site_files(value):
     require(len({p.casefold() for p in value}) == len(value), "case collision in Pages files")
     for path, row in value.items():
         require(safe_path(path) and path != MARKER and valid_pin(row), f"invalid Pages file: {path}")
-        if path == "index.html":
+        if path in ("index.html", "privacy/index.html"):
+            require(row["bytes"] <= JSON_LIMIT, f"oversized Pages document: {path}")
             continue
         parts = path.split("/")
         require(len(parts) in (3, 4) and parts[0] == "preview" and parts[1] in PLATFORMS,
@@ -188,23 +189,31 @@ class Plan:
     def release_pins(self):
         pages = self.data["pages"]
         return {**{name: pages[path] for name, path in self.data["release_zips"].items()},
+                **self.data.get("release_exes", {}),
                 "SHA256SUMS.txt": self.data["checksums"]}
+
+    def release_path(self, name):
+        if name in self.data.get("release_exes", {}):
+            return "release-assets/" + name
+        return self.data["release_zips"].get(name, name)
 
     @property
     def archive_pins(self):
-        return {**self.data["pages"], "RELEASE-NOTES.md": self.data["notes"],
-                "SHA256SUMS.txt": self.data["checksums"]}
+        return {**self.data["pages"],
+                **{"release-assets/" + name: pin for name, pin in self.data.get("release_exes", {}).items()},
+                "RELEASE-NOTES.md": self.data["notes"], "SHA256SUMS.txt": self.data["checksums"]}
 
 
 def read_plan(raw, tag, digest):
     require(is_tag(tag) and is_sha(digest), "invalid release tag or approval digest")
     require(len(raw) <= JSON_LIMIT and sha(raw) == digest, "manifest differs from approval")
     data = load_json(raw)
-    require(isinstance(data, dict) and set(data) == {
-        "schema", "tag", "channel", "source_commit", "base_url", "previous_manifest_sha256",
-        "root_sha256", "pages", "platforms", "release_zips", "checksums", "notes",
-    }, "invalid manifest fields")
-    require(type(data["schema"]) is int and data["schema"] in (1, 2) and data["tag"] == tag and
+    fields = {"schema", "tag", "channel", "source_commit", "base_url", "previous_manifest_sha256",
+              "root_sha256", "pages", "platforms", "release_zips", "checksums", "notes"}
+    require(isinstance(data, dict) and type(data.get("schema")) is int and
+            set(data) == fields | ({"release_exes"} if data["schema"] == 3 else set()),
+            "invalid manifest fields")
+    require(data["schema"] in (1, 2, 3) and data["tag"] == tag and
             data["channel"] == CHANNEL and data["base_url"] == BASE and
             isinstance(data["source_commit"], str) and
             re.fullmatch(r"[0-9a-f]{40}", data["source_commit"]), "invalid release identity")
@@ -219,6 +228,12 @@ def read_plan(raw, tag, digest):
     expected_zips = {}
     zips = data["release_zips"]
     require(isinstance(zips, dict) and zips, "expected at least one Release ZIP")
+    if data["schema"] == 3:
+        exes = data["release_exes"]
+        expected_exes = {f"colvia-{tag[1:]}-{p}-setup.exe" for p in PLATFORMS if p.startswith("windows-")}
+        require(isinstance(exes, dict) and set(exes) == expected_exes and
+                all(valid_pin(pin) for pin in exes.values()), "invalid Windows setup attachments")
+        require("privacy/index.html" in pages, "missing privacy page for setup attachments")
     for platform, entry_name in PLATFORMS.items():
         prefix = f"preview/{platform}/"
         cfg = data["platforms"][platform]
@@ -227,8 +242,8 @@ def read_plan(raw, tag, digest):
                 (data["schema"] == 2 and set(cfg) == fields | {"retained_zip"})),
                 f"invalid {platform} configuration")
         bootstrap, target = cfg["bootstrap"], cfg["target"]
-        require(isinstance(bootstrap, str) and bootstrap.startswith(prefix + "bootstrap/") and
-                bootstrap in pages and safe_path(target) and "/" not in target and target.endswith(".zip"),
+        require(isinstance(bootstrap, str) and bootstrap in pages and
+                safe_path(target) and "/" not in target and target.endswith(".zip"),
                 f"invalid {platform} bootstrap or target")
         script = prefix + entry_name
         timestamp = prefix + "metadata/timestamp.json"
@@ -240,11 +255,16 @@ def read_plan(raw, tag, digest):
         # The selected target is explicit in the release map when older target bytes are retained.
         asset_name = f"colvia-{tag}-{platform}.zip"
         if "retained_zip" in cfg:
-            require(previous is not None and cfg["retained_zip"] in found,
+            selected = cfg["retained_zip"]
+            require(previous is not None and selected in found,
                     f"invalid {platform} retained ZIP or missing predecessor")
-            continue
-        require(zips.get(asset_name) in found, f"invalid {platform} release ZIP")
-        expected_zips[asset_name] = zips[asset_name]
+        else:
+            selected = zips.get(asset_name)
+            require(selected in found, f"invalid {platform} release ZIP")
+            expected_zips[asset_name] = selected
+        # New installers download the signed target directly; legacy installers keep their bootstrap.
+        require(bootstrap.startswith(prefix + "bootstrap/") or bootstrap == selected,
+                f"invalid {platform} installer bundle")
     require(data["release_zips"] == expected_zips, "unexpected Release attachments")
     plan = Plan(tag, digest, data, raw)
     marker_size = len(plan.marker)
@@ -280,8 +300,8 @@ def unpack(plan, archive, work):
             with z.open(member) as source, dest.open("xb") as output:
                 require(pin(source, expected_pin["bytes"], output) == expected_pin, f"archive hash differs: {name}")
     sums = "".join(f"{row['sha256']}  {name}\n" for name, row in sorted(plan.release_pins.items())
-                   if name.endswith(".zip")).encode()
-    require(bounded_bytes(payload / "SHA256SUMS.txt") == sums, "SHA256SUMS.txt differs from signed target files")
+                   if name != "SHA256SUMS.txt").encode()
+    require(bounded_bytes(payload / "SHA256SUMS.txt") == sums, "SHA256SUMS.txt differs from approved release assets")
     notes = bounded_bytes(payload / "RELEASE-NOTES.md").decode("utf-8")
     require(notes.strip() and "\x00" not in notes, "invalid release notes")
     return payload
@@ -299,12 +319,17 @@ def make_input(spec_path, source, output, work):
     files = {p.relative_to(source).as_posix(): p for p in paths if p.is_file()}
     require("RELEASE-NOTES.md" in files and "SHA256SUMS.txt" not in files, "expected release notes and generated checksums")
     notes = files.pop("RELEASE-NOTES.md")
-    pages = {name: file_pin(path) for name, path in files.items()}
+    extras = {name[len("release-assets/"):]: file_pin(path)
+              for name, path in files.items() if name.startswith("release-assets/")}
+    pages = {name: file_pin(path) for name, path in files.items() if not name.startswith("release-assets/")}
     require(isinstance(spec["release_zips"], dict), "invalid release ZIP mapping")
-    sums = "".join(f"{pages[path]['sha256']}  {name}\n" for name, path in sorted(spec["release_zips"].items())).encode()
-    schema = 2 if any("retained_zip" in cfg for cfg in spec["platforms"].values()) else 1
+    release_pins = {**{name: pages[path] for name, path in spec["release_zips"].items()}, **extras}
+    sums = "".join(f"{pin['sha256']}  {name}\n" for name, pin in sorted(release_pins.items())).encode()
+    schema = 3 if extras else 2 if any("retained_zip" in cfg for cfg in spec["platforms"].values()) else 1
     data = dict(spec, schema=schema, channel=CHANNEL, base_url=BASE, pages=pages,
                 notes=file_pin(notes, JSON_LIMIT), checksums={"bytes": len(sums), "sha256": sha(sums)})
+    if extras:
+        data["release_exes"] = extras
     raw = encode(data)
     plan = read_plan(raw, spec["tag"], sha(raw))
     output.mkdir()
@@ -379,7 +404,7 @@ def verify_trust(plan, payload, work, *, channel=CHANNEL, timestamps=None):
                 and type(target_manifest.get("sequence")) is int and target_manifest["sequence"] > 0
                 and isinstance(target_manifest.get("release"), str) and target_manifest["release"],
                 f"{platform} target identity differs")
-        if plan.data["schema"] == 2 and "retained_zip" not in cfg:
+        if plan.data["schema"] in (2, 3) and "retained_zip" not in cfg:
             require(target_manifest["release"] == plan.tag[1:], f"{platform} release version differs from tag")
         expected_custom = {"colvia": {
             "version": 1, "channel": channel, "os": os_name, "architecture": architecture,
@@ -485,7 +510,7 @@ def decide_pages(plan, live, is_empty, verify_progress):
         if path in retired:
             continue
         new = successor_pages.get(path)
-        mutable = path == "index.html" or path.endswith(("/install.sh", "/install.ps1", "/metadata/timestamp.json"))
+        mutable = path in ("index.html", "privacy/index.html") or path.endswith(("/install.sh", "/install.ps1", "/metadata/timestamp.json"))
         require(new is not None and (mutable or new == old), f"previous Pages file lost or replaced: {path}")
     verify_progress(marker["pages"])
     return True
@@ -869,7 +894,7 @@ def complete_release(github, plan, payload, verify_pages=verify_live, verify_ass
     if release["draft"]:
         for name, expected in sorted(plan.release_pins.items()):
             if name not in by_name:
-                relative = plan.data["release_zips"].get(name, name)
+                relative = plan.release_path(name)
                 by_name[name] = github.upload(release, name, payload / relative)
                 check_asset(by_name[name], name, expected)
         verify_pages(plan)
