@@ -12,11 +12,13 @@ To update, run the same installation command again in the account where you inst
 
 Use the platform's selected, hash-prefixed signed target as the `bootstrap` path when the installer downloads that target directly. Keep prior immutable bootstrap and target files in the Pages snapshot. The privacy notice is served at `privacy/index.html` and is verified with the other approved Pages files.
 
-For a full release with Windows setup executables, place exactly the two approved architecture-specific `colvia-<version>-windows-<architecture>-setup.exe` files under `release-assets/` in the local input tree. Packaging selects manifest schema 3, records their lengths and SHA-256 digests, and includes their checksums alongside the three ZIPs. These executables are Release attachments only, never Pages files. They are checked in the final draft and after public download. Earlier schema 1 and 2 inputs remain readable.
+For a full release from 0.7.1 onward, put exactly two approved Windows installers in `release-assets/`. Name them `colvia-<version>-windows-<architecture>-setup.exe` for `arm64` and `x64`. They remain Release-only files. The macOS installer must fetch the selected hash-prefixed `colvia-macos-arm64.zip` from the official Preview channel.
+
+`pack` selects manifest schema 4 and maps `install-macos-arm64.sh` in `release_scripts` to the approved Pages file `preview/macos-arm64/install.sh`. Do not add another script to `release-assets/`. The Release contains the three ZIPs, both Windows installers, the macOS installer and `SHA256SUMS.txt` with six digests. The workflow verifies each attachment in the draft and after publication. Schemas 1 through 3 remain readable. Keep the six existing 0.7.0 attachments unchanged.
 
 ## Publishing a Preview
 
-Run these files in `colvia/downloads`. The workflow consumes an already signed, approved snapshot. It publishes the Pages snapshot, checks the files at their public HTTPS URLs, then publishes a GitHub prerelease with the exact same three platform ZIPs and their SHA-256 checksums.
+Run these files in `colvia/downloads`. The workflow consumes an already signed, approved snapshot. It publishes the Pages snapshot, checks the files at their public HTTPS URLs, then publishes a GitHub prerelease with the approved attachments and checksums.
 
 ## Repository setup
 
@@ -57,7 +59,7 @@ GitHub's Release list returns drafts to callers with repository write access. Th
 }
 ```
 
-For a platform-specific patch, keep all three installation channels in `platforms`. For each platform staying on its current version, add `retained_zip` to its configuration with the currently selected target's complete Pages path. Carry forward that platform's complete live file inventory, including its current timestamp, byte for byte. Include only the updated platforms in `release_zips`. For example, a Windows x64 patch has one ZIP attachment and one entry in `SHA256SUMS.txt`. The other platforms continue to use their previously signed targets. The publisher verifies the trust chain for every platform, including during timestamp refresh.
+Version 0.7.1 requires a full release. For a platform-specific patch to another version, keep all three installation channels in `platforms`. For each platform staying on its current version, add `retained_zip` to its configuration with the currently selected target's complete Pages path. Carry forward that platform's complete live file inventory, including its current timestamp, byte for byte. Include only the updated platforms in `release_zips`. For example, a Windows x64 patch has one ZIP attachment and one entry in `SHA256SUMS.txt`. The other platforms continue to use their previously signed targets. The publisher verifies the trust chain for every platform, including during timestamp refresh.
 
 3. Run `pack` with the pinned verifier libraries from `scripts/requirements-publish.txt` or the already qualified verifier supply on a compatible Python. Use new directories for the output and check workspace. The final Pages site and the complete staging ZIP each have a separate 1,000,000,000-byte limit. The site check includes generated metadata, including the refresh record when timestamps are renewed. The ZIP check includes archive headers, release notes and checksums. This command generates the two staging assets, verifies their bytes, and reads the signed TUF chain using the trust root embedded in the approved bootstrap. It does not use a GitHub login.
 

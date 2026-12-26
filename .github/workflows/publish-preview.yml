@@ -66,6 +66,7 @@ jobs:
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+          COLVIA_APPROVED_MANIFEST_SHA256: ${{ vars.COLVIA_APPROVED_MANIFEST_SHA256 }}
           REVIEW_INSTALLATION: ${{ inputs.review_installation }}
           PAGES_ONLY: ${{ inputs.pages_only }}
           SEED_TIMESTAMP_BASELINE: ${{ inputs.seed_timestamp_baseline }}
