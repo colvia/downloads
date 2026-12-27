@@ -103,7 +103,11 @@ class RetirementApproval:
     refresh_sha256: str
 
 
-V071_APPROVAL: RetirementApproval | None = None
+V071_APPROVAL: RetirementApproval | None = RetirementApproval(
+    source_commit="e94f84f8ecabf2f60dcd650fcca8f18149936cd9",
+    manifest_sha256="10eabb9002b719854399c603ba7d6639c8a137cd3b798820977094774cfe4e79",
+    refresh_sha256="2df41a53d6372a1cb10402ae60baa24fd503688e7430ccf83033c553d365ba23",
+)
 
 
 class Stop(Exception):
