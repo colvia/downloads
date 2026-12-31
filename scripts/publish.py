@@ -29,6 +29,8 @@ TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)
 SHA = re.compile(r"[0-9a-f]{64}")
 SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
 CHANNEL = "preview"
+MAC_ASSET = "install-macos-arm64.sh"
+MAC_INSTALLER = "preview/macos-arm64/install.sh"
 ROLE = re.compile(r"(?:[1-9][0-9]*\.(?:root|snapshot|targets)|timestamp)\.json")
 FILE_LIMIT = 950_000_000
 PAGES_LIMIT = 1_000_000_000  # Published site files, including generated metadata.
@@ -73,6 +75,40 @@ V063_RETIRED_TARGETS = {
     )
 }
 
+# Candidates only. Bind a separate, reviewed source, manifest and current refresh
+# record before allowing this one transition. Never take those pins from a dispatch.
+V070_MANIFEST = "53208e3be7ee47aed479fb1e6405ce2d6fdad6c7a93a7f0fbac0f7aa09fab3ea"
+V070_MARKER = "1c53cb23be07b9ff58ecad29d23f8f028b6a6493eeb4d5ef342d9ae08015244c"
+V071_RETIRED_TARGETS = {
+    f"preview/{platform}/targets/{digest}.colvia-{platform}.zip": (
+        {"bytes": size, "sha256": digest},
+        f"https://github.com/{REPO}/releases/download/{tag}/colvia-{tag}-{platform}.zip",
+    )
+    for tag, platform, digest, size in (
+        ("v0.6.0", "macos-arm64", "0db1f0926a17eb64fd8945ca643558e68ddfa4cb01625fb022692367b7389170", 50_996_081),
+        ("v0.6.0", "windows-arm64", "b5bb7e6ab709c80a47ff12af2219a17a2f8b796e178420d0917a9b838ea76a31", 19_556_410),
+        ("v0.6.0", "windows-x64", "e89086199069636318dd53acf706c4e3fd76d2c4f540e292e69c1245a01a3a81", 25_699_570),
+        ("v0.6.1", "windows-x64", "71aadea731e52c8d7597ae79f220d0db081873eaf39f77c65325c12deb363b21", 25_721_521),
+        ("v0.6.2", "macos-arm64", "77963e30ff1b996d39d3115a443f7fc0f9990d5df81e78824c1de89350fc6d13", 51_047_344),
+        ("v0.6.2", "windows-arm64", "74f644fc84afe6b9b25898da8097b80759d66fb945c7ca74f996aa280be922c4", 19_607_688),
+        ("v0.6.2", "windows-x64", "48b5f9dc0c96708187eb9bd7d7f53214fd0a3a062fd4a2b2a7c37348fa28650e", 25_750_839),
+    )
+}
+
+
+@dataclass(frozen=True)
+class RetirementApproval:
+    source_commit: str
+    manifest_sha256: str
+    refresh_sha256: str
+
+
+V071_APPROVAL: RetirementApproval | None = RetirementApproval(
+    source_commit="dd96da2928e7f850da7d6e18aa20030303f490ad",
+    manifest_sha256="1b02cf3c7128a95ef69e44e95b62bd7f48eb8db909ffa1bfbd194c5c00db3ea3",
+    refresh_sha256="337459257a1bf9a1ba7a5df6573ab03fb9bceae0a02d3e5fb5556f6b78f577e1",
+)
+
 
 class Stop(Exception):
     pass
@@ -116,6 +152,15 @@ def is_tag(value):
     return isinstance(value, str) and TAG.fullmatch(value) is not None and len(value) <= 80
 
 
+def uses_071_layout(tag):
+    require(is_tag(tag), "invalid release tag")
+    return tuple(map(int, tag[1:].partition("-")[0].split("."))) >= (0, 7, 1)
+
+
+def supports_mac_asset(tag):
+    return uses_071_layout(tag)
+
+
 def safe_path(path):
     return isinstance(path, str) and all(SEGMENT.fullmatch(part) and not part.endswith(".")
                                         for part in path.split("/"))
@@ -143,6 +188,17 @@ def valid_pin(row):
             type(row["bytes"]) is int and 0 < row["bytes"] <= FILE_LIMIT and is_sha(row["sha256"]))
 
 
+def check_071_retirement_paths(tag, pages):
+    if tag != "v0.7.1":
+        return
+    # A retained candidate can occupy only its original path. On retirement,
+    # no other Pages entry may carry those bytes, even under a different name.
+    originals = {pin["sha256"]: path for path, (pin, _) in V071_RETIRED_TARGETS.items()}
+    for path, pin in pages.items():
+        original = originals.get(pin["sha256"])
+        require(original is None or original == path, "v0.7.1 retirement ZIP at another Pages path")
+
+
 def site_files(value):
     require(isinstance(value, dict) and 0 < len(value) <= 4096, "invalid Pages file list")
     require(len({p.casefold() for p in value}) == len(value), "case collision in Pages files")
@@ -161,7 +217,9 @@ def site_files(value):
         require(
             (folder == "bootstrap" and name == row["sha256"] + ".zip") or
             (folder == "metadata" and ROLE.fullmatch(name)) or
-            (folder == "targets" and name.startswith(row["sha256"] + ".") and name.endswith(".zip")),
+            (folder == "targets" and name.startswith(row["sha256"] + ".") and name.endswith(".zip")
+             and not name[65:].casefold().startswith("winget-")
+             and (not parts[1].startswith("windows-") or name[65:] == f"colvia-{parts[1]}.zip")),
             f"unexpected or unpinned Pages file: {path}",
         )
     require(sum(row["bytes"] for row in value.values()) <= PAGES_LIMIT, "Pages files exceed site limit")
@@ -186,15 +244,23 @@ class Plan:
         return self.data["release_zips"][f"colvia-{self.tag}-{platform}.zip"]
 
     @property
-    def release_pins(self):
+    def asset_pins(self):
         pages = self.data["pages"]
-        return {**{name: pages[path] for name, path in self.data["release_zips"].items()},
-                **self.data.get("release_exes", {}),
-                "SHA256SUMS.txt": self.data["checksums"]}
+        paths = self.data["release_zips"] | self.data.get("release_scripts", {})
+        return {**{name: pages[path] for name, path in paths.items()}, **self.data.get("release_exes", {})}
+
+    @property
+    def release_pins(self):
+        return {**self.asset_pins, "SHA256SUMS.txt": self.data["checksums"]}
+
+    def checksum_bytes(self):
+        return "".join(f"{row['sha256']}  {name}\n" for name, row in sorted(self.asset_pins.items())).encode()
 
     def release_path(self, name):
         if name in self.data.get("release_exes", {}):
             return "release-assets/" + name
+        if name in self.data.get("release_scripts", {}):
+            return self.data["release_scripts"][name]
         return self.data["release_zips"].get(name, name)
 
     @property
@@ -210,25 +276,37 @@ def read_plan(raw, tag, digest):
     data = load_json(raw)
     fields = {"schema", "tag", "channel", "source_commit", "base_url", "previous_manifest_sha256",
               "root_sha256", "pages", "platforms", "release_zips", "checksums", "notes"}
-    require(isinstance(data, dict) and type(data.get("schema")) is int and
-            set(data) == fields | ({"release_exes"} if data["schema"] == 3 else set()),
-            "invalid manifest fields")
-    require(data["schema"] in (1, 2, 3) and data["tag"] == tag and
+    require(isinstance(data, dict) and type(data.get("schema")) is int, "invalid manifest fields")
+    schema = data["schema"]
+    if schema in (3, 4):
+        fields.add("release_exes")
+    if schema == 4:
+        fields.add("release_scripts")
+    require(set(data) == fields, "invalid manifest fields")
+    require(schema in (1, 2, 3, 4) and data["tag"] == tag and
             data["channel"] == CHANNEL and data["base_url"] == BASE and
             isinstance(data["source_commit"], str) and
             re.fullmatch(r"[0-9a-f]{40}", data["source_commit"]), "invalid release identity")
+    uses_winget_alias(tag[1:])  # Reject noncanonical future releases, including partial publications.
     previous = data["previous_manifest_sha256"]
     require(previous is None or (is_sha(previous) and previous != digest), "invalid prior manifest")
     require(is_sha(data["root_sha256"]), "invalid trust root pin")
     pages = data["pages"]
     site_files(pages)
+    check_071_retirement_paths(tag, pages)
     require("index.html" in pages and pages["index.html"]["bytes"] <= JSON_LIMIT, "missing Pages entry")
     require(isinstance(data["platforms"], dict) and set(data["platforms"]) == set(PLATFORMS),
             "expected all three platform configurations")
     expected_zips = {}
     zips = data["release_zips"]
     require(isinstance(zips, dict) and zips, "expected at least one Release ZIP")
-    if data["schema"] == 3:
+    # Keep historical and platform-only publications readable. A full release
+    # from v0.7.1 must include both Windows setups and the direct Mac installer.
+    if tag == "v0.7.1" or len(zips) == len(PLATFORMS):
+        require((schema == 4) == supports_mac_asset(tag), "wrong installer schema for release")
+    if schema == 4:
+        require(data["release_scripts"] == {MAC_ASSET: MAC_INSTALLER}, "invalid macOS setup attachment")
+    if schema in (3, 4):
         exes = data["release_exes"]
         expected_exes = {f"colvia-{tag[1:]}-{p}-setup.exe" for p in PLATFORMS if p.startswith("windows-")}
         require(isinstance(exes, dict) and set(exes) == expected_exes and
@@ -243,7 +321,7 @@ def read_plan(raw, tag, digest):
                 f"invalid {platform} configuration")
         bootstrap, target = cfg["bootstrap"], cfg["target"]
         require(isinstance(bootstrap, str) and bootstrap in pages and
-                safe_path(target) and "/" not in target and target.endswith(".zip"),
+                target == f"colvia-{platform}.zip",
                 f"invalid {platform} bootstrap or target")
         script = prefix + entry_name
         timestamp = prefix + "metadata/timestamp.json"
@@ -262,6 +340,9 @@ def read_plan(raw, tag, digest):
             selected = zips.get(asset_name)
             require(selected in found, f"invalid {platform} release ZIP")
             expected_zips[asset_name] = selected
+        if schema == 4 and platform == "macos-arm64":
+            require(bootstrap == selected and target == "colvia-macos-arm64.zip",
+                    "macOS installer must use the selected direct target")
         # New installers download the signed target directly; legacy installers keep their bootstrap.
         require(bootstrap.startswith(prefix + "bootstrap/") or bootstrap == selected,
                 f"invalid {platform} installer bundle")
@@ -274,6 +355,10 @@ def read_plan(raw, tag, digest):
     require(site_size <= PAGES_LIMIT, "final Pages site exceeds size limit")
     for name in ("notes", "checksums"):
         require(valid_pin(data[name]) and data[name]["bytes"] <= JSON_LIMIT, f"invalid {name}")
+    if schema == 4:
+        sums = plan.checksum_bytes()
+        require(data["checksums"] == {"bytes": len(sums), "sha256": sha(sums)},
+                "release checksums do not bind all approved attachments")
     return plan
 
 
@@ -299,9 +384,16 @@ def unpack(plan, archive, work):
             dest.parent.mkdir(parents=True, exist_ok=True)
             with z.open(member) as source, dest.open("xb") as output:
                 require(pin(source, expected_pin["bytes"], output) == expected_pin, f"archive hash differs: {name}")
-    sums = "".join(f"{row['sha256']}  {name}\n" for name, row in sorted(plan.release_pins.items())
-                   if name != "SHA256SUMS.txt").encode()
-    require(bounded_bytes(payload / "SHA256SUMS.txt") == sums, "SHA256SUMS.txt differs from approved release assets")
+    require(bounded_bytes(payload / "SHA256SUMS.txt") == plan.checksum_bytes(),
+            "SHA256SUMS.txt differs from approved release assets")
+    if plan.data["schema"] == 4:
+        script = bounded_bytes(payload / MAC_INSTALLER)
+        url = (BASE + plan.platform_zip("macos-arm64")).encode("ascii")
+        expected = b"""--write-out '%{http_code}' --output "$bundle_path" '""" + url + b"'"
+        downloads = [line.strip() for line in script.splitlines() if b"--write-out" in line]
+        require(script.startswith(b"#!/bin/sh\n") and downloads == [expected]
+                and re.findall(rb"https?://[^'\s]+", script) == [url],
+                "macOS installer must fetch the approved target from the official origin")
     notes = bounded_bytes(payload / "RELEASE-NOTES.md").decode("utf-8")
     require(notes.strip() and "\x00" not in notes, "invalid release notes")
     return payload
@@ -323,13 +415,17 @@ def make_input(spec_path, source, output, work):
               for name, path in files.items() if name.startswith("release-assets/")}
     pages = {name: file_pin(path) for name, path in files.items() if not name.startswith("release-assets/")}
     require(isinstance(spec["release_zips"], dict), "invalid release ZIP mapping")
-    release_pins = {**{name: pages[path] for name, path in spec["release_zips"].items()}, **extras}
-    sums = "".join(f"{pin['sha256']}  {name}\n" for name, pin in sorted(release_pins.items())).encode()
     schema = 3 if extras else 2 if any("retained_zip" in cfg for cfg in spec["platforms"].values()) else 1
     data = dict(spec, schema=schema, channel=CHANNEL, base_url=BASE, pages=pages,
-                notes=file_pin(notes, JSON_LIMIT), checksums={"bytes": len(sums), "sha256": sha(sums)})
+                notes=file_pin(notes, JSON_LIMIT))
     if extras:
         data["release_exes"] = extras
+        if supports_mac_asset(spec["tag"]):
+            # Alias the approved Pages bytes. Never accept a second installer from release-assets/.
+            require(MAC_INSTALLER in pages, "missing macOS installer")
+            data.update(schema=4, release_scripts={MAC_ASSET: MAC_INSTALLER})
+    sums = Plan(spec["tag"], "", data).checksum_bytes()
+    data["checksums"] = {"bytes": len(sums), "sha256": sha(sums)}
     raw = encode(data)
     plan = read_plan(raw, spec["tag"], sha(raw))
     output.mkdir()
@@ -356,6 +452,87 @@ def zip_json(path, name, limit=JSON_LIMIT):
 
 def platform_url(platform):
     return BASE + f"preview/{platform}/"
+
+
+def uses_winget_alias(release):
+    require(isinstance(release, str) and is_tag("v" + release), "invalid target release")
+    if not uses_071_layout("v" + release):
+        return False
+    require(re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", release),
+            "WinGet releases require a canonical numeric X.Y.Z version")
+    return True
+
+
+def target_step(platform, signed, retained, pages, expected_release=None):
+    """A published role may add only its own alias. It cannot rewrite an older one."""
+    name = f"colvia-{platform}.zip"
+    targets = signed.get("targets")
+    require("delegations" not in signed and isinstance(targets, dict) and name in targets,
+            f"{platform}: expected top-level canonical target")
+    current = targets[name]
+    require(isinstance(current, dict) and isinstance(current.get("custom"), dict)
+            and isinstance(current["custom"].get("colvia"), dict), "invalid Colvia target data")
+    descriptor = current["custom"]["colvia"]
+    release = descriptor.get("release")
+    require(expected_release is None or release == expected_release, "signed target release differs")
+    if not platform.startswith("windows-") or not uses_winget_alias(release):
+        require(not retained and set(targets) == {name}, f"{platform}: unexpected target or lost aliases")
+        return {}
+
+    require(set(current) == {"custom", "length", "hashes"} and type(current["length"]) is int
+            and isinstance(current["hashes"], dict) and set(current["hashes"]) == {"sha256"}
+            and is_sha(current["hashes"]["sha256"]) and set(current["custom"]) == {"colvia"}
+            and set(descriptor) == {"architecture", "channel", "manifest_sha256", "os",
+                                    "release", "sequence", "version"}
+            and descriptor["os"] == "windows" and descriptor["architecture"] == platform.split("-")[1]
+            and descriptor["channel"] == CHANNEL and is_sha(descriptor["manifest_sha256"])
+            and type(descriptor["sequence"]) is int and descriptor["sequence"] > 0
+            and type(descriptor["version"]) is int and descriptor["version"] == 1,
+            f"{platform}: invalid WinGet target data")
+    digest = current["hashes"]["sha256"]
+    path = f"preview/{platform}/targets/{digest}.{name}"
+    require(pages.get(path) == {"bytes": current["length"], "sha256": digest},
+            f"{platform}: missing or changed canonical ZIP for {release}")
+    alias = f"winget-{release}-{name}"
+    aliases = dict(retained)
+    require(encode(aliases.setdefault(alias, current)) == encode(current)
+            and encode(targets) == encode({name: current, **aliases}),
+            f"{platform}: WinGet alias missing, changed or not previously approved")
+    return aliases
+
+
+# The last pre-alias roles are immutable public bytes. Counters need not be consecutive.
+V070_WINDOWS_TARGETS = {
+    "windows-arm64": (36, "8fc31686e5c996b2ed76291a8aa84e46bde11b9c19f9cb544732376d18efe1d6"),
+    "windows-x64": (49, "0db9aeaad822b1d1eba409069c00ac039d40aafffd6f7ff3f2999ae0f25c9e60"),
+}
+
+
+def check_target_history(plan, platform, signed, read, verify):
+    """Rebuild the alias inventory from pinned, signed roles, also during refresh."""
+    cfg = plan.data["platforms"][platform]
+    pages = plan.data["pages"]
+    expected = None if "retained_zip" in cfg else plan.tag[1:]
+    aliases = {}
+    if platform in V070_WINDOWS_TARGETS and uses_winget_alias(plan.tag[1:]):
+        prefix = f"preview/{platform}/metadata/"
+        first, digest = V070_WINDOWS_TARGETS[platform]
+        if pages.get(prefix + f"{first}.targets.json", {}).get("sha256") != digest:
+            first = 0
+        versions = sorted(int(p[len(prefix):].split(".")[0]) for p in pages
+                          if p.startswith(prefix) and p.endswith(".targets.json"))
+        require(versions and versions[-1] == signed["version"], "unselected targets role")
+        for version in versions[:-1]:
+            if version <= first:
+                continue
+            path = prefix + f"{version}.targets.json"
+            raw = read(path, pages[path])
+            require({"bytes": len(raw), "sha256": sha(raw)} == pages[path], "prior targets pin differs")
+            old = metadata(raw, "targets")
+            require(old.signed.version == version, "wrong prior targets version")
+            verify("targets", old.signed_bytes, old.signatures)
+            aliases = target_step(platform, load_json(raw)["signed"], aliases, pages)
+    target_step(platform, signed, aliases, pages, expected)
 
 
 def verify_trust(plan, payload, work, *, channel=CHANNEL, timestamps=None):
@@ -404,7 +581,7 @@ def verify_trust(plan, payload, work, *, channel=CHANNEL, timestamps=None):
                 and type(target_manifest.get("sequence")) is int and target_manifest["sequence"] > 0
                 and isinstance(target_manifest.get("release"), str) and target_manifest["release"],
                 f"{platform} target identity differs")
-        if plan.data["schema"] in (2, 3) and "retained_zip" not in cfg:
+        if plan.data["schema"] >= 2 and "retained_zip" not in cfg:
             require(target_manifest["release"] == plan.tag[1:], f"{platform} release version differs from tag")
         expected_custom = {"colvia": {
             "version": 1, "channel": channel, "os": os_name, "architecture": architecture,
@@ -421,7 +598,13 @@ def verify_trust(plan, payload, work, *, channel=CHANNEL, timestamps=None):
         except (DownloadError, RepositoryError) as error:
             raise Stop(f"{platform} TUF verification failed: {error}") from error
         # Require a top-level target so the layout matches the installed Colvia verifier.
-        trusted_targets = load_json(bounded_bytes(metadata_dir / "targets.json"))["signed"]["targets"]
+        signed = load_json(bounded_bytes(metadata_dir / "targets.json"))["signed"]
+        try:
+            check_target_history(plan, platform, signed, lambda path, _: bounded_bytes(payload / path),
+                                 metadata(anchor, "root").signed.verify_delegate)
+        except (ValueError, KeyError, TypeError, RepositoryError) as error:
+            raise Stop(f"{platform} target history verification failed: {error}") from error
+        trusted_targets = signed["targets"]
         expected_pin = plan.data["pages"][target_path]
         require(info is not None and cfg["target"] in trusted_targets and
                 info.length == expected_pin["bytes"] and info.hashes == {"sha256": expected_pin["sha256"]} and
@@ -483,7 +666,23 @@ def first_pages_is_empty():
     return True
 
 
+def retirement_071(plan):
+    pages = plan.data["pages"]
+    check_071_retirement_paths(plan.tag, pages)
+    if plan.tag != "v0.7.1" or V071_RETIRED_TARGETS.keys() <= pages.keys():
+        return None
+    approval = V071_APPROVAL
+    require(approval is not None and plan.data["previous_manifest_sha256"] == V070_MANIFEST
+            and plan.data["source_commit"] == approval.source_commit
+            and plan.digest == approval.manifest_sha256 and is_sha(approval.refresh_sha256),
+            "v0.7.1 Pages retirement is not approved for this publication")
+    require(not ({path.casefold() for path in pages} & {path.casefold() for path in V071_RETIRED_TARGETS}),
+            "partial or renamed v0.7.1 retirement")
+    return approval
+
+
 def decide_pages(plan, live, is_empty, verify_progress):
+    approval = retirement_071(plan)
     previous = plan.data["previous_manifest_sha256"]
     if live == plan.marker:
         return False
@@ -506,6 +705,13 @@ def decide_pages(plan, live, is_empty, verify_progress):
                 for path, expected in V063_RETIRED_TARGETS.items())
         else {}
     )
+    if approval:
+        require(marker["tag"] == "v0.7.0" and sha(live) == V070_MARKER
+                and predecessor_pages.keys() - successor_pages.keys() == V071_RETIRED_TARGETS.keys()
+                and all(predecessor_pages[path] == expected
+                        for path, (expected, _) in V071_RETIRED_TARGETS.items()),
+                "expected exactly seven pinned targets from the approved v0.7.0 site")
+        retired = V071_RETIRED_TARGETS
     for path, old in predecessor_pages.items():
         if path in retired:
             continue
@@ -649,6 +855,7 @@ def check_timestamp_state(plan, record_raw, read, *, at, upstream_fresh):
             verify("snapshot", snapshot.signed_bytes, snapshot.signatures)
             targets = referenced_metadata(read, pages, prefix, "targets", snapshot.signed.meta["targets.json"])
             verify("targets", targets.signed_bytes, targets.signatures)
+            check_target_history(plan, platform, targets.signed.to_dict(), read, verify)
             selected = targets.signed.targets[plan.data["platforms"][platform]["target"]]
             zip_path = plan.platform_zip(platform)
             zip_pin = plan.data["pages"][zip_path]
@@ -662,8 +869,11 @@ def check_timestamp_state(plan, record_raw, read, *, at, upstream_fresh):
     return states
 
 
-def live_freshness(marker, digest, *, upstream_fresh=True, require_approval=False):
+def live_freshness(marker, digest, *, upstream_fresh=True, require_approval=False, retirement=None):
     record = public_document(FRESHNESS, missing=True)
+    if retirement:
+        require(record is not None and sha(record) == retirement.refresh_sha256,
+                "live refresh record differs from retirement approval")
     raw = public_document(APPROVAL, missing=True) if record is not None or require_approval else None
     if record is None:
         if require_approval:
@@ -672,6 +882,10 @@ def live_freshness(marker, digest, *, upstream_fresh=True, require_approval=Fals
     plan = approved_live_plan(marker, raw, digest)
     states = check_timestamp_state(plan, record, live_pinned_json, at=datetime.now(timezone.utc),
                                    upstream_fresh=upstream_fresh)
+    if retirement:
+        now = datetime.now(timezone.utc)
+        require(all(now < state.current.signed.expires for state in states.values()),
+                "live timestamp expired before retirement")
     return record, {path: state.raw for path, state in states.items()}, freshness_pins(plan, record)
 
 
@@ -684,7 +898,7 @@ def verify_retained_platforms(plan, old_pages):
             require(before == after, f"retained platform files changed: {platform}")
 
 
-def verify_timestamp_progress(old_pages, payload):
+def verify_timestamp_progress(old_pages, payload, plan):
     for platform in PLATFORMS:
         path = f"preview/{platform}/metadata/timestamp.json"
         raw = live_pinned_json(path, old_pages[path])
@@ -699,10 +913,63 @@ def verify_timestamp_progress(old_pages, payload):
         old_snap_path = parent + f"{old_snapshot}.snapshot.json"
         old_snap = live_pinned_json(old_snap_path, old_pages[old_snap_path])
         new_snap = bounded_bytes(payload / (parent + f"{new_snapshot}.snapshot.json"))
-        old_targets = load_json(old_snap)["signed"]["meta"]["targets.json"]["version"]
+        old_ref = load_json(old_snap)["signed"]["meta"]["targets.json"]
+        old_targets = old_ref["version"]
         new_targets = load_json(new_snap)["signed"]["meta"]["targets.json"]["version"]
         require(type(old_targets) is int and type(new_targets) is int and
                 0 < old_targets <= new_targets, f"targets version would go backward: {platform}")
+        if platform.startswith("windows-"):
+            # The predecessor's selected role, not a role inserted in the incoming tree,
+            # determines the exact aliases which the successor must carry forward.
+            old_path = parent + f"{old_targets}.targets.json"
+            old_pin = old_pages.get(old_path)
+            require(old_pin and old_ref.get("length") == old_pin["bytes"]
+                    and old_ref.get("hashes") == {"sha256": old_pin["sha256"]},
+                    f"{platform}: predecessor targets differ from the approved snapshot")
+            prior = load_json(live_pinned_json(old_path, old_pin))["signed"]["targets"]
+            retained = {name: row for name, row in prior.items() if name != f"colvia-{platform}.zip"}
+            selected = load_json(bounded_bytes(payload / parent / f"{new_targets}.targets.json"))["signed"]
+            target_step(platform, selected, retained, plan.data["pages"])
+
+
+def verify_retirement_files(*, deployed):
+    for path, (expected, release_url) in V071_RETIRED_TARGETS.items():
+        if deployed:
+            try:
+                with open_public(BASE + path):
+                    raise Stop(f"retired Pages path still available: {path}")
+            except urllib.error.HTTPError as error:
+                error.close()
+                require(error.code == 404, f"cannot verify retired Pages path: {path}")
+        else:
+            with open_public(BASE + path) as response:
+                require(response.status == 200 and pin(response, expected["bytes"]) == expected,
+                        f"retirement Pages bytes differ: {path}")
+        with open_public(release_url, release=True) as response:
+            require(response.status == 200 and pin(response, expected["bytes"]) == expected,
+                    f"retirement Release bytes differ: {path}")
+
+
+def verify_predecessor(plan, live, old, payload):
+    previous = plan.data["previous_manifest_sha256"]
+    approval = retirement_071(plan)
+    if approval:
+        require(os.environ.get("COLVIA_APPROVED_MANIFEST_SHA256") == V070_MANIFEST,
+                "repository approval differs from the v0.7.0 predecessor")
+    retiring_legacy_targets = any(
+        path in old and path not in plan.data["pages"] for path in V063_RETIRED_TARGETS
+    )
+    record, _, effective = live_freshness(
+        live, previous, upstream_fresh=bool(approval),
+        require_approval=retiring_legacy_targets or uses_winget_alias(plan.tag[1:]),
+        retirement=approval)
+    verify_retained_platforms(plan, effective or old)
+    verify_timestamp_progress(effective or old, payload, plan)
+    if approval:
+        verify_retirement_files(deployed=False)
+        require(sha(public_document(APPROVAL)) == previous, "Pages approval changed during retirement checks")
+    require(read_marker() == live and public_document(FRESHNESS, missing=True) == record,
+            "Pages changed during predecessor verification")
 
 
 def verify_live(plan):
@@ -716,7 +983,14 @@ def verify_live_marker(tag, manifest_digest, marker_digest, *, require_approval=
     marker = load_json(live)
     require(marker["tag"] == tag and marker["manifest_sha256"] == manifest_digest, "Pages publication identity differs")
     site_files(marker["pages"])
+    check_071_retirement_paths(tag, marker["pages"])
     record, stamps, effective = live_freshness(live, manifest_digest, require_approval=require_approval)
+    if tag == "v0.7.1" and not V071_RETIRED_TARGETS.keys() <= marker["pages"].keys():
+        require(V071_APPROVAL is not None and manifest_digest == V071_APPROVAL.manifest_sha256
+                and not V071_RETIRED_TARGETS.keys() & marker["pages"].keys(),
+                "unexpected v0.7.1 publication without retained targets")
+        if require_approval:
+            verify_retirement_files(deployed=True)
     if require_approval and record is None:
         for platform in PLATFORMS:
             live_pinned_json(original_timestamp_path(platform), marker["pages"][timestamp_path(platform)])
@@ -959,6 +1233,7 @@ def main():
     manifest_path = args.work / MANIFEST
     github.download(staging[MANIFEST], manifest_path, JSON_LIMIT)
     plan = read_plan(bounded_bytes(manifest_path), tag, digest)
+    retirement_071(plan)  # Reject unbound staging inputs before fetching the archive.
     print(f"Approved publication: {plan.tag}, {plan.digest}, source {plan.data['source_commit']}")
     timestamps = verify_live(plan) if args.step == "release" else None
     archive_path = args.work / ARCHIVE
@@ -975,24 +1250,14 @@ def main():
         review = plan.data["previous_manifest_sha256"] is None or review_requested == "true"
         if review:
             github.require_release_review()
-        def verify_predecessor(old):
-            previous = plan.data["previous_manifest_sha256"]
-            retiring_legacy_targets = any(
-                path in old and path not in plan.data["pages"] for path in V063_RETIRED_TARGETS
-            )
-            record, _, effective = live_freshness(
-                live, previous, upstream_fresh=False, require_approval=retiring_legacy_targets)
-            verify_retained_platforms(plan, effective or old)
-            verify_timestamp_progress(effective or old, payload)
-            require(read_marker() == live and public_document(FRESHNESS, missing=True) == record,
-                    "Pages changed during predecessor verification")
 
         if seed:
             deploy = seed_timestamp_baseline(plan, timestamps)
             print("Adding the four approved timestamp baseline files" if deploy
                   else "Approved timestamp baseline already live; skipping deployment")
         else:
-            deploy = decide_pages(plan, live, first_pages_is_empty, verify_predecessor)
+            deploy = decide_pages(plan, live, first_pages_is_empty,
+                                  lambda old: verify_predecessor(plan, live, old, payload))
             if not deploy:
                 print("Approved Pages snapshot already live; skipping deployment")
         if deploy:
