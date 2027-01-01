@@ -104,8 +104,8 @@ class RetirementApproval:
 
 
 V071_APPROVAL: RetirementApproval | None = RetirementApproval(
-    source_commit="dd96da2928e7f850da7d6e18aa20030303f490ad",
-    manifest_sha256="1b02cf3c7128a95ef69e44e95b62bd7f48eb8db909ffa1bfbd194c5c00db3ea3",
+    source_commit="bcf094d5dc76c71bd47725e5e19d9d646fefed25",
+    manifest_sha256="227b1265a3ea23d756d1f26bc687167f9649e67dfb74b18df817d45a2bc78f1c",
     refresh_sha256="337459257a1bf9a1ba7a5df6573ab03fb9bceae0a02d3e5fb5556f6b78f577e1",
 )
 
