@@ -1,9 +1,9 @@
-# Colvia Preview downloads
+# Colvia downloads
 
 | | English | 한국어 |
 | --- | --- | --- |
 | Install or update · 설치·업데이트 | [Copy the command for your platform](https://colvia.github.io/downloads/#en) | [내 운영체제에 맞는 명령 복사](https://colvia.github.io/downloads/#ko) |
-| Preview releases · 배포판 | [Release notes, ZIP files and checksums](https://github.com/colvia/downloads/releases) | [릴리스 노트·ZIP·체크섬](https://github.com/colvia/downloads/releases) |
+| Releases · 배포판 | [Release notes, ZIP files and checksums](https://github.com/colvia/downloads/releases) | [릴리스 노트·ZIP·체크섬](https://github.com/colvia/downloads/releases) |
 | Source and user guide · 소스·사용 안내 | [Colvia on GitHub](https://github.com/kyungseo/colvia) | [Colvia 한국어 README](https://github.com/kyungseo/colvia/blob/main/README.ko.md) |
 
 To update, run the same installation command again in the account where you installed Colvia. 업데이트할 때는 Colvia를 설치한 계정에서 같은 설치 명령을 다시 실행하세요.
@@ -16,7 +16,7 @@ For a full release from 0.7.1 onward, put exactly two approved Windows installer
 
 `pack` selects manifest schema 4 and maps `install-macos-arm64.sh` in `release_scripts` to the approved Pages file `preview/macos-arm64/install.sh`. Do not add another script to `release-assets/`. The Release contains the three ZIPs, both Windows installers, the macOS installer and `SHA256SUMS.txt` with six digests. The workflow verifies each attachment in the draft and after publication. Schemas 1 through 3 remain readable. Keep the six existing 0.7.0 attachments unchanged.
 
-## Publishing a Preview
+## Publishing a release
 
 Run these files in `colvia/downloads`. The workflow consumes an already signed, approved snapshot. It publishes the Pages snapshot, checks the files at their public HTTPS URLs, then publishes the approved attachments and checksums on GitHub. GitHub lists v0.7.2 as a regular release and marks it Latest unless a newer regular release is already public. A rerun of an already public release only verifies the existing release. Earlier tags keep their prerelease status. The installer still uses the signed Preview channel.
 

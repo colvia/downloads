@@ -115,7 +115,11 @@ V071_APPROVAL: RetirementApproval | None = RetirementApproval(
 # Candidate paths only. The first three historical bootstrap copies stay on Pages.
 # A separate review must bind the final manifest, source and predecessor refresh.
 V071_MARKER = "2eec4799983f56b7a510ea2dfddbcd200c06627a0dd1db495ccd35a8137d5e32"
-V072_APPROVAL: RetirementApproval | None = None
+V072_APPROVAL: RetirementApproval | None = RetirementApproval(
+    source_commit="ce6abe812ffba212c356b7b7f3fd76d4da48191c",
+    manifest_sha256="e065812a3992fa6a490e6b0fd8d618cd57563fa680f77573057f059dd1fc868f",
+    refresh_sha256="90d66b2e8117c4f6409827fb6f881b11e2ba724d9f3718a6b69d0b75d0fd065f",
+)
 V072_RETIRED_TARGETS = {
     f"preview/{platform}/targets/{digest}.colvia-{platform}.zip": (
         {"bytes": size, "sha256": digest},
