@@ -1,9 +1,9 @@
-# Colvia Preview downloads
+# Colvia downloads
 
 | | English | 한국어 |
 | --- | --- | --- |
 | Install or update · 설치·업데이트 | [Copy the command for your platform](https://colvia.github.io/downloads/#en) | [내 운영체제에 맞는 명령 복사](https://colvia.github.io/downloads/#ko) |
-| Preview releases · 배포판 | [Release notes, ZIP files and checksums](https://github.com/colvia/downloads/releases) | [릴리스 노트·ZIP·체크섬](https://github.com/colvia/downloads/releases) |
+| Releases · 배포판 | [Release notes, ZIP files and checksums](https://github.com/colvia/downloads/releases) | [릴리스 노트·ZIP·체크섬](https://github.com/colvia/downloads/releases) |
 | Source and user guide · 소스·사용 안내 | [Colvia on GitHub](https://github.com/kyungseo/colvia) | [Colvia 한국어 README](https://github.com/kyungseo/colvia/blob/main/README.ko.md) |
 
 To update, run the same installation command again in the account where you installed Colvia. 업데이트할 때는 Colvia를 설치한 계정에서 같은 설치 명령을 다시 실행하세요.
@@ -16,9 +16,9 @@ For a full release from 0.7.1 onward, put exactly two approved Windows installer
 
 `pack` selects manifest schema 4 and maps `install-macos-arm64.sh` in `release_scripts` to the approved Pages file `preview/macos-arm64/install.sh`. Do not add another script to `release-assets/`. The Release contains the three ZIPs, both Windows installers, the macOS installer and `SHA256SUMS.txt` with six digests. The workflow verifies each attachment in the draft and after publication. Schemas 1 through 3 remain readable. Keep the six existing 0.7.0 attachments unchanged.
 
-## Publishing a Preview
+## Publishing a release
 
-Run these files in `colvia/downloads`. The workflow consumes an already signed, approved snapshot. It publishes the Pages snapshot, checks the files at their public HTTPS URLs, then publishes a GitHub prerelease with the approved attachments and checksums.
+Run these files in `colvia/downloads`. The workflow consumes an already signed, approved snapshot. It publishes the Pages snapshot, checks the files at their public HTTPS URLs, then publishes the approved attachments and checksums on GitHub. GitHub lists v0.7.2 as a regular release and marks it Latest unless a newer regular release is already public. A rerun of an already public release only verifies the existing release. Earlier tags keep their prerelease status. The installer still uses the signed Preview channel.
 
 ## Repository setup
 
@@ -59,7 +59,7 @@ GitHub's Release list returns drafts to callers with repository write access. Th
 }
 ```
 
-Version 0.7.1 requires a full release. For a platform-specific patch to another version, keep all three installation channels in `platforms`. For each platform staying on its current version, add `retained_zip` to its configuration with the currently selected target's complete Pages path. Carry forward that platform's complete live file inventory, including its current timestamp, byte for byte. Include only the updated platforms in `release_zips`. For example, a Windows x64 patch has one ZIP attachment and one entry in `SHA256SUMS.txt`. The other platforms continue to use their previously signed targets. The publisher verifies the trust chain for every platform, including during timestamp refresh.
+Versions 0.7.1 and 0.7.2 require a full release. For a platform-specific patch to an earlier version, keep all three installation channels in `platforms`. For each platform staying on its current version, add `retained_zip` to its configuration with the currently selected target's complete Pages path. Carry forward that platform's complete live file inventory, including its current timestamp, byte for byte. Include only the updated platforms in `release_zips`. For example, a Windows x64 patch has one ZIP attachment and one entry in `SHA256SUMS.txt`. The other platforms continue to use their previously signed targets. The publisher verifies the trust chain for every platform, including during timestamp refresh.
 
 3. Run `pack` with the pinned verifier libraries from `scripts/requirements-publish.txt` or the already qualified verifier supply on a compatible Python. Use new directories for the output and check workspace. The final Pages site and the complete staging ZIP each have a separate 1,000,000,000-byte limit. The site check includes generated metadata, including the refresh record when timestamps are renewed. The ZIP check includes archive headers, release notes and checksums. This command generates the two staging assets, verifies their bytes, and reads the signed TUF chain using the trust root embedded in the approved bootstrap. It does not use a GitHub login.
 
@@ -81,7 +81,7 @@ Replace `APPROVED_MANIFEST_SHA256` before copying the command. All tree files ar
 
 ## Publish or resume
 
-1. After publication approval, upload only `publish-manifest.json` and `publish-input.zip` to the draft named by the tag `staging-<tag>` in `colvia/downloads`. Save it as a draft. Start **Publish approved Colvia Preview** on `main` with `tag`, the approved `manifest_sha256`, and `review_installation` when applicable.
+1. After publication approval, upload only `publish-manifest.json` and `publish-input.zip` to the draft named by the tag `staging-<tag>` in `colvia/downloads`. Save it as a draft. Start **Publish approved Colvia Preview** on `main` with `tag`, the approved `manifest_sha256`, and `review_installation` when applicable. Set `review_installation: true` for the 0.7.2 transition.
 2. Pages is published first. The verification job fetches every approved Pages file anonymously, requires a direct HTTPS 200, and compares sizes and SHA-256. If the release job waits for review, check the official install and same-command update under the approved platform plan, then approve that waiting job. The Release job rechecks the Pages bytes and TUF trust before attaching and publishing files. It then downloads the publicly served attachments and verifies the bytes. Keep the staging draft and the exact local files for interrupted runs.
 3. To qualify the first public upgrade with two separately approved snapshots, run the baseline with `pages_only: true`. That run stops after verifying the Pages files. Install the baseline from the official URL on the designated test account, then run the successor with `review_installation: true`, using the baseline manifest digest as its predecessor. Check the update before approving the waiting Release job. The regular workflow defaults to publishing the Release after the applicable checks.
 4. For a transient failure, use **Re-run failed jobs** on the same Actions run. When rerunning the whole workflow, it skips Pages deployment if the live marker and files match. For an existing Release draft, it keeps identical attachments and uploads missing ones. For an already public Release it verifies the existing attachments. Resume using the same inputs and workflow commit. If that is no longer possible, reconcile the live publication and draft before starting another run. [Re-running GitHub Actions jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
@@ -93,14 +93,20 @@ The official URL and live GitHub run are verified at release time. Local checks 
 ## Keep the Pages site within its size limit
 
 1. Before staging each release, check the size of the complete Pages site, including generated metadata, and the size of the complete staging ZIP. Each has a separate 1,000,000,000-byte limit. Record the size of `publish-input.zip` from `pack` and the sum of all file sizes under the `site/` directory produced by `local`. [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
-2. When the site approaches the limit, select older target ZIPs already available on [GitHub Releases](https://github.com/colvia/downloads/releases). Download each replacement anonymously from its release and match its byte length and SHA-256 to the existing Pages manifest. Keep any target with no verified replacement. Record the version, platform, Pages path, Release URL, length and digest for each proposed removal.
+2. When the site approaches the limit, select older target ZIPs with a retained bootstrap copy or a copy on [GitHub Releases](https://github.com/colvia/downloads/releases). Download each replacement anonymously and match its byte length and SHA-256 to the existing Pages manifest. Keep any target with no verified replacement. Record the version, platform, Pages path, replacement URL, length and digest for each proposed removal.
 3. Preserve each platform's current and new target ZIPs, any other ZIPs required for recovery, the installation paths and bootstraps, and all versioned signed metadata. Get approval for the exact removals. Bind the publisher exception to the current approved predecessor and the intended successor, with the removed paths, sizes and hashes fixed. Ordinary publications carry forward prior immutable files.
 4. Rebuild and validate the staging files. Confirm that only the approved historical paths are absent, timestamps advance, and the signed targets and release checksums still match the tested ZIPs. Use the new manifest digest for publication approval.
-5. After publishing, run the usual HTTPS readback for the current release. Confirm that each retired Pages link returns 404 and each replacement remains downloadable from GitHub Releases. If verification fails, preserve the manifest and evidence and reconcile the live state before retrying.
+5. After publishing, run the usual HTTPS readback for the current release. Confirm that each retired Pages link returns 404 and each replacement remains downloadable at its approved URL. If verification fails, preserve the manifest and evidence and reconcile the live state before retrying.
+
+### 0.7.2 transition
+
+Keep the three 0.7.0 targets and all bootstrap copies on Pages. The proposed move covers only the nine target ZIPs listed in `V072_RETIRED_TARGETS`. Keep all nine in place until you can verify every replacement and obtain separate approval for those exact paths. For each first Preview ZIP, keep the identical file at `preview/<platform>/bootstrap/<sha256>.zip` and verify that it downloads directly before and after deployment. The other six replacements come from the 0.6.3 and 0.6.4 releases. Removing a target ends downloads at that specific URL. A client pinned to that URL cannot automatically switch to the bootstrap copy.
+
+The publisher rejects a partial move. After review, bind the product commit, final manifest digest and current 0.7.1 refresh digest in `V072_APPROVAL`. Keep it unset while any approval or replacement is missing. A local package check does not authorize deployment. Use `review_installation: true` so installation checks finish before Release publication.
 
 ### 0.6.3 retention decision
 
-The 0.6.2 → 0.6.3 transition retires 18 Pages target ZIPs from v0.1.0, v0.1.1, v0.2.0, v0.3.0, v0.4.0 and v0.5.0. Each old release remains available on GitHub Releases. Keep the three v0.1.0-preview.1 targets while they have no verified public Release replacement. Keep all v0.6.0 and later targets. This leaves about 500 MB in the Pages site.
+The 0.6.2 → 0.6.3 transition retires 18 Pages target ZIPs from v0.1.0, v0.1.1, v0.2.0, v0.3.0, v0.4.0 and v0.5.0. Each old release remains available on GitHub Releases. That publication kept the three v0.1.0-preview.1 targets. It also kept all targets from v0.6.0 onward. The site used about 500 MB at that point.
 
 ## Refresh the signed timestamps
 
